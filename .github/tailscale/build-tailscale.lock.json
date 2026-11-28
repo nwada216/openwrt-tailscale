@@ -1,0 +1,15 @@
+{
+  "sdk_sha256": "1864152619092e781fa36a401960c8e9ae42d6a364c44ee5f0b197ca5f3c0fcc",
+  "feeds_buildinfo_sha256": "037f68494e8cf059f7cb49dbce7e0f73a3da4db1e73b2b8b7477ff2d2676f40b",
+  "packages_commit": "093d551675b1119a06ef224d419905e8d6b2af1a",
+  "openwrt_gpg_primary_fingerprint": "8A8BC12F46B836C0F9CDB36F1D53D1877742E911",
+  "tailscale_version": "1.104.7",
+  "tailscale_release": 1,
+  "tailscale_commit": "cbc74fe48ef1b1649f69a4d9a602319427e25102",
+  "tailscale_sha256": "fa1c922b33d0f6db6b073800d7a62fa84081323d247b21547c63a98ed7ecac14",
+  "go_version": "1.27.4",
+  "go_source_sha256": "73cfb8571aec0c01177687db87163d46aa20e9779672772891aa17654d9a6099",
+  "openwrt_gpg_signing_fingerprint": "92C561DE55AE6552F3C736B82B0151090606D1D9",
+  "openwrt_base_commit": "981c978eff636fc7d81f0ed17b00e2a6317c949a",
+  "version_buildinfo_sha256": "47cc6a2e45cd952f6b4d5edaf3ba2259a038a8f7f834b37edcdac78f97078c9c"
+}

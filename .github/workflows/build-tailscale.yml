@@ -1,0 +1,260 @@
+name: Build Tailscale APK for OpenWrt 25.12.6 (x86_64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tailscale_version:
+        description: Approved Tailscale version (1.104.7 or v1.104.7)
+        required: true
+        default: '1.104.7'
+        type: string
+      use_upx:
+        description: UPX is disabled. Keep this unchecked.
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    if: github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      LOCK: .github/tailscale/build-tailscale.lock.json
+      KEY_URL: https://raw.githubusercontent.com/openwrt/keyring/master/gpg/0x1D53D1877742E911.asc
+      BASE: https://downloads.openwrt.org/releases/25.12.6/targets/x86/64
+      SDK: openwrt-sdk-25.12.6-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+      FEED_URL: https://git.openwrt.org/feed/packages.git
+      BASE_REPO: https://github.com/openwrt/openwrt.git
+      FEED_MIRROR: https://github.com/openwrt/packages.git
+      TS_REPO: https://github.com/tailscale/tailscale.git
+      LC_ALL: C.UTF-8
+      GOPROXY: https://proxy.golang.org
+      GOSUMDB: sum.golang.org
+      GOINSECURE: ''
+      GOPRIVATE: ''
+      GONOPROXY: none
+      GONOSUMDB: none
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Reject unapproved inputs and validate the lock
+        env:
+          REQUESTED_VERSION: ${{ inputs.tailscale_version }}
+          REQUESTED_UPX: ${{ inputs.use_upx }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+
+          lock = json.loads(Path(os.environ["LOCK"]).read_text())
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+
+          def match(key, pattern):
+              value = lock.get(key)
+              require(isinstance(value, str) and re.fullmatch(pattern, value),
+                      f"Missing or invalid lock field: {key}")
+              return value
+
+          version = match("tailscale_version", r"[0-9]+\.[0-9]+\.[0-9]+")
+          require(os.environ["REQUESTED_VERSION"] in {version, "v" + version},
+                  "Tailscale version is not approved")
+          require(os.environ["REQUESTED_UPX"] == "false", "UPX is disabled")
+          for key in ("sdk_sha256", "feeds_buildinfo_sha256", "tailscale_sha256",
+                      "go_source_sha256", "version_buildinfo_sha256"):
+              match(key, r"[0-9a-f]{64}")
+          for key in ("packages_commit", "tailscale_commit", "openwrt_base_commit"):
+              match(key, r"[0-9a-f]{40}")
+          match("openwrt_gpg_primary_fingerprint", r"[0-9A-F]{40}")
+          match("openwrt_gpg_signing_fingerprint", r"[0-9A-F]{40}")
+          match("go_version", r"[0-9]+\.[0-9]+\.[0-9]+")
+          release = lock.get("tailscale_release")
+          require(type(release) is int and release > 0, "Invalid package release")
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              for key, value in lock.items():
+                  if key in {
+                      "sdk_sha256", "feeds_buildinfo_sha256", "tailscale_sha256", "go_source_sha256",
+                      "packages_commit", "tailscale_commit", "openwrt_gpg_primary_fingerprint",
+                      "openwrt_gpg_signing_fingerprint", "openwrt_base_commit", "version_buildinfo_sha256",
+                      "tailscale_version", "tailscale_release", "go_version",
+                  }:
+                      print(f"{key.upper()}={value}", file=env)
+          PY
+
+      - name: Install SDK build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang flex bison gawk gcc-multilib \
+            g++-multilib gettext git libncurses-dev libssl-dev python3-setuptools \
+            python3-yaml rsync swig unzip zlib1g-dev file wget curl zstd xz-utils \
+            gnupg binutils
+
+      - name: Verify OpenWrt signature, SDK and feed manifest
+        run: |
+          mkdir verified
+          cd verified
+          export GNUPGHOME
+          GNUPGHOME="$(mktemp -d)"
+          trap 'rm -rf -- "$GNUPGHOME"' EXIT
+          curl --fail --silent --show-error --location --retry 3 \
+            --proto '=https' --proto-redir '=https' "$KEY_URL" -o openwrt-release.asc
+          gpg --batch --import openwrt-release.asc
+          gpg --batch --export "$OPENWRT_GPG_PRIMARY_FINGERPRINT" > trusted.gpg
+          test -s trusted.gpg
+          for name in sha256sums sha256sums.asc feeds.buildinfo version.buildinfo "$SDK"; do
+            echo "Downloading $name"
+            curl --fail --silent --show-error --location --retry 3 \
+              --proto '=https' --proto-redir '=https' "$BASE/$name" -o "$name"
+          done
+          gpgv --keyring "$PWD/trusted.gpg" --status-fd 1 \
+            sha256sums.asc sha256sums > signature-status.txt
+          awk -v f="$OPENWRT_GPG_PRIMARY_FINGERPRINT" -v s="$OPENWRT_GPG_SIGNING_FINGERPRINT" '
+            $1 == "[GNUPG:]" && $2 == "VALIDSIG" && $3 == s && $NF == f { good++ }
+            $1 == "[GNUPG:]" && $2 ~ /^(BADSIG|ERRSIG|EXPKEYSIG|EXPSIG|REVKEYSIG|KEYEXPIRED|SIGEXPIRED)$/ { bad++ }
+            END { exit !(good == 1 && bad == 0) }
+          ' signature-status.txt
+          verify_file() {
+            local name="$1" hash="$2"
+            awk -v name="$name" -v hash="$hash" '
+              NF == 2 && ($2 == name || $2 == "*" name) { count++; good += ($1 == hash) }
+              END { exit !(count == 1 && good == 1) }
+            ' sha256sums
+            printf '%s  %s\n' "$hash" "$name" | sha256sum --check --strict
+          }
+          verify_file feeds.buildinfo "$FEEDS_BUILDINFO_SHA256"
+          grep -Fx "src-git packages $FEED_URL^$PACKAGES_COMMIT" feeds.buildinfo
+          verify_file version.buildinfo "$VERSION_BUILDINFO_SHA256"
+          grep -Fx "r33311-${OPENWRT_BASE_COMMIT:0:10}" version.buildinfo
+          verify_file "$SDK" "$SDK_SHA256"
+          mkdir ../sdk
+          tar --zstd -xf "$SDK" -C ../sdk --strip-components=1
+
+      - name: Verify feed and Tailscale sources
+        run: |
+          git init --quiet pinned-base
+          git -C pinned-base fetch --no-tags --depth=1 "$BASE_REPO" "$OPENWRT_BASE_COMMIT"
+          test "$(git -C pinned-base rev-parse 'FETCH_HEAD^{commit}')" = "$OPENWRT_BASE_COMMIT"
+          git -C pinned-base -c advice.detachedHead=false checkout --detach "$OPENWRT_BASE_COMMIT"
+          test "$(git -C pinned-base rev-parse HEAD)" = "$OPENWRT_BASE_COMMIT"
+
+          git init --quiet pinned-packages
+          git -C pinned-packages fetch --no-tags --depth=1 "$FEED_MIRROR" "$PACKAGES_COMMIT"
+          test "$(git -C pinned-packages rev-parse 'FETCH_HEAD^{commit}')" = "$PACKAGES_COMMIT"
+          git -C pinned-packages -c advice.detachedHead=false checkout --detach "$PACKAGES_COMMIT"
+          test "$(git -C pinned-packages rev-parse HEAD)" = "$PACKAGES_COMMIT"
+
+          tag="refs/tags/v$TAILSCALE_VERSION"
+          git ls-remote --exit-code "$TS_REPO" "$tag" "$tag^{}" > verified/tailscale-tag.txt
+          awk -v tag="$tag" -v sha="$TAILSCALE_COMMIT" '
+            $2 == tag { direct = $1; tags++ }
+            $2 == tag "^{}" { peeled = $1; peels++ }
+            END { exit !(tags == 1 && peels <= 1 && (peels ? peeled : direct) == sha) }
+          ' verified/tailscale-tag.txt
+
+          mkdir -p sdk/dl
+          src="sdk/dl/tailscale-$TAILSCALE_VERSION.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            --proto '=https' --proto-redir '=https' \
+            "https://codeload.github.com/tailscale/tailscale/tar.gz/v$TAILSCALE_VERSION" -o "$src"
+          printf '%s  %s\n' "$TAILSCALE_SHA256" "$src" | sha256sum --check --strict
+          tar -xOf "$src" "tailscale-$TAILSCALE_VERSION/go.mod" > verified/go.mod
+          grep -Fx "go $GO_VERSION" verified/go.mod
+
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+
+          def check(path, variable, value):
+              matches = re.findall(rf"(?m)^\s*{re.escape(variable)}[ \t]*:=[ \t]*(.*)$",
+                                   path.read_text())
+              if matches != [value]:
+                  raise SystemExit(f"{path}: expected exactly one {variable}:={value}")
+
+          def replace(path, variable, old, new):
+              check(path, variable, old)
+              pattern = rf"(?m)^{re.escape(variable)}:={re.escape(old)}$"
+              updated, count = re.subn(pattern, lambda _: f"{variable}:={new}", path.read_text())
+              if count != 1:
+                  raise SystemExit(f"{path}: expected one replacement for {variable}, got {count}")
+              path.write_text(updated)
+              check(path, variable, new)
+
+          root = Path("pinned-packages")
+          package = root / "net/tailscale/Makefile"
+          go_minor, patch = os.environ["GO_VERSION"].rsplit(".", 1)
+          for variable, value in {
+              "PKG_BUILD_DEPENDS": f"golang{go_minor}/host",
+          }.items():
+              check(package, variable, value)
+          golang = root / f"lang/golang/golang{go_minor}/Makefile"
+          check(golang, "GO_VERSION_MAJOR_MINOR", go_minor)
+          check(golang, "GO_VERSION_PATCH", "1")
+          check(golang, "GO_VERSION_RC", "")
+          helper = (root / "lang/golang/golang-package.mk").read_text()
+          if re.findall(r"\bGOTOOLCHAIN=([^\s]+)", helper) != ["local"]:
+              raise SystemExit("Expected exactly one GOTOOLCHAIN=local")
+
+          replace(package, "PKG_VERSION", "1.104.1", os.environ["TAILSCALE_VERSION"])
+          replace(package, "PKG_RELEASE", "1", os.environ["TAILSCALE_RELEASE"])
+          original_tags = (
+              "ts_include_cli,ts_omit_aws,ts_omit_bird,ts_omit_clientupdate,"
+              "ts_omit_completion,ts_omit_kube,ts_omit_systray,ts_omit_taildrop,"
+              "ts_omit_tap,ts_omit_tpm"
+          )
+          replace(package, "GO_PKG_TAGS", original_tags,
+                  original_tags + ",ts_omit_drive,ts_omit_flashappliance,ts_omit_capture"
+                  ",ts_omit_webclient,ts_omit_ssh,ts_omit_qrcodes")
+          replace(package, "PKG_HASH",
+                  "bf868b2b1a46b9485d55bcda12c2d7573279ce4474bc6d607f42f1495db36ed8",
+                  os.environ["TAILSCALE_SHA256"])
+          replace(golang, "GO_VERSION_PATCH", "1", patch)
+          replace(golang, "PKG_HASH",
+                  "4e408abae126d916b6164627193f2c54f0e3ca1312d693b86db45f862ab238b1",
+                  os.environ["GO_SOURCE_SHA256"])
+          PY
+          git -C pinned-packages diff --no-ext-diff --binary HEAD > verified/recipe-changes.patch
+
+      - name: Configure and build
+        working-directory: sdk
+        run: |
+          printf 'src-link --root=package base %s\nsrc-link packages %s\n' \
+            "$GITHUB_WORKSPACE/pinned-base" "$GITHUB_WORKSPACE/pinned-packages" > feeds.conf
+          ./scripts/feeds update base packages
+          ./scripts/feeds install -p base ca-bundle
+          ./scripts/feeds install -p packages tailscale
+          test "$(realpath package/feeds/packages/tailscale)" = "$GITHUB_WORKSPACE/pinned-packages/net/tailscale"
+
+          # Keep the SDK target settings and turn off automatic selection of feed packages.
+          make defconfig
+          sed -i '/^CONFIG_ALL\(\|_KMODS\|_NONSHARED\)=/d; /^# CONFIG_ALL\(\|_KMODS\|_NONSHARED\) is not set$/d; /^CONFIG_PACKAGE_tailscale=/d; /^# CONFIG_PACKAGE_tailscale is not set$/d' .config
+          printf '%s\n' '# CONFIG_ALL is not set' '# CONFIG_ALL_KMODS is not set' \
+            '# CONFIG_ALL_NONSHARED is not set' 'CONFIG_PACKAGE_tailscale=m' >> .config
+          make defconfig
+          grep -Fx 'CONFIG_PACKAGE_tailscale=m' .config
+          grep -Fx 'CONFIG_TARGET_ARCH_PACKAGES="x86_64"' .config
+          grep -Fx 'CONFIG_USE_APK=y' .config
+          make "package/feeds/packages/tailscale/compile" -j"$(nproc)" V=s
+          git -C ../pinned-packages diff --no-ext-diff --binary HEAD > ../verified/recipe-changes-after.patch
+          cmp ../verified/recipe-changes.patch ../verified/recipe-changes-after.patch
+          git -C ../pinned-base diff --exit-code HEAD
+
+      - name: Inspect APK and record provenance
+        run: |
+          /usr/bin/python3 .github/tailscale/inspect-tailscale-apk.py
+          (cd output && sha256sum -- *.apk > SHA256SUMS)
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tailscale-openwrt-25.12.6-x86_64
+          path: output/
+          if-no-files-found: error
