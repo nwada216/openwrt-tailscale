@@ -1,13 +1,13 @@
 # OpenWrt 用 Tailscale APK
 
-OpenWrt 25.12.6（x86/64）向けに、Tailscale 1.106.3-r1 を GitHub Actions でビルドします。OpenWrt 公式 SDK と Go 1.27.4 を使用します。
+OpenWrt 25.12.6（x86/64）向けに、Tailscale 1.106.4-r1 を GitHub Actions でビルドします。OpenWrt 公式 SDK と Go 1.27.4 を使用します。
 
 このビルドはサブネットルーターや出口ノードとして使う構成です。Wake-on-LAN に対応する構成を維持し、容量削減のため Taildrive、アプライアンス展開用 CLI、内蔵パケットキャプチャ、Web 管理画面、Tailscale SSH、CLI の QR コード表示を除外しています。
 
 ## APK をビルドする
 
 1. [GitHub Actions のワークフロー](https://github.com/nwada216/openwrt-tailscale/actions/workflows/build-tailscale.yml)を開き、**Run workflow** を選びます。
-2. ブランチは `main`、`tailscale_version` は `1.106.3`、`use_upx` はオフで実行します。
+2. ブランチは `main`、`tailscale_version` は `1.106.4`、`use_upx` はオフで実行します。
 3. 実行が成功したら、**Artifacts** の `tailscale-openwrt-25.12.6-x86_64` をダウンロードして展開します。GitHub へのログインが必要です。
 
 ZIP には APK、`SHA256SUMS`、パッケージ検査結果、ビルド来歴が入っています。展開先で `sha256sum -c SHA256SUMS` を実行し、APK のハッシュを確認してください。
@@ -19,13 +19,13 @@ ZIP には APK、`SHA256SUMS`、パッケージ検査結果、ビルド来歴が
 既存機を更新する場合は、Tailscale の設定と状態ファイルを機器の外へバックアップし、LAN 側の SSH またはコンソールから作業します。ハッシュを確認した APK を `/tmp/` に転送してから、OpenWrt 側で実行します。
 
 ```sh
-apk add --simulate --allow-untrusted /tmp/tailscale-1.106.3-r1.apk
+apk add --simulate --allow-untrusted /tmp/tailscale-1.106.4-r1.apk
 ```
 
 試算に問題がなければインストールします。`--allow-untrusted` は、この自前ビルドの APK を入れる操作に限って指定します。
 
 ```sh
-apk add --allow-untrusted /tmp/tailscale-1.106.3-r1.apk
+apk add --allow-untrusted /tmp/tailscale-1.106.4-r1.apk
 /etc/init.d/tailscale status
 tailscale status
 ```

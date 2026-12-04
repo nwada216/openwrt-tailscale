@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       tailscale_version:
-        description: Approved Tailscale version (1.106.3 or v1.106.3)
+        description: Approved Tailscale version (1.106.4 or v1.106.4)
         required: true
-        default: '1.106.3'
+        default: '1.106.4'
         type: string
       use_upx:
         description: UPX is disabled. Keep this unchecked.
